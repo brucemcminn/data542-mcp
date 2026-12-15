@@ -1,0 +1,5 @@
+*
+!requirements.txt
+!*.py
+!data_definitions.yaml
+!pipelines/*.yaml

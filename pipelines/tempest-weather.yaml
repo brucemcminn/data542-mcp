@@ -1,0 +1,27 @@
+name: tempest-weather
+summary: "Readings from a Tempest weather station near Bellingham, collected nightly and shown next to NOAA's airport readings in Power BI."
+source: "The WeatherFlow Tempest API, device-level history endpoint. The first readings are from May 7, 2023."
+steps:
+  - "Load: the tempest_historical_loader Lambda reads a control file to see where the last run ended, asks the API for everything since in requests of 24 hours or less, and saves each CSV response unchanged. It updates the control file after each saved file. If a request fails, the run stops with an error and the next run picks up from the same place."
+  - "Clean: each new raw file triggers the tempest_remove_trailing_commas Lambda, which strips the trailing commas the API leaves on each line and writes a clean copy."
+  - "Aggregate: the tempest_mv_historical_5m Lambda reads the clean files it has not seen, rolls them up to 5-minute rows, and merges them into one CSV with one row per timestamp. Rain and lightning strikes are summed, gusts take the maximum, and most other readings are averaged."
+  - "Serve: CloudFront serves the 5-minute CSV to Power BI."
+s3_layers:
+  - {layer: "raw (bronze)", prefix: tempest/historic_data/raw/, contents: "API responses exactly as received, as CSV. As of December 2026 the bucket holds raw files from December 5, 2026 on."}
+  - {layer: "clean (silver)", prefix: tempest/historic_data/clean/, contents: "Cleaned CSVs for the whole history. Queryable here as weather_observations."}
+  - {layer: "5-minute view (gold)", prefix: tempest/historic_data/mv/, contents: "One CSV with the whole history at 5-minute steps. Queryable here as weather_5min."}
+  - {layer: control, prefix: tempest/control/, contents: "Small text files that record where each job stopped."}
+schedule: "EventBridge Scheduler runs the load at 12:15 AM and the aggregation at 12:35 AM Pacific, every night. The clean step runs whenever a raw file lands."
+power_bi:
+  report: "Tempest Weather Dashboard, linked from https://data542.com"
+  how_it_connects: "The report reads the 5-minute CSV from CloudFront with Power Query."
+  transformations:
+    - "Converts UTC to Pacific time with explicit daylight saving rules, so results do not depend on the machine that refreshes."
+    - "Converts metric units to US units and adds wind direction labels and a heat index."
+    - "Blanks the wind fields for the month when the wind sensor failed. The data in S3 is unchanged."
+design_notes:
+  - "The jobs run in seconds to minutes, so they run on Lambda."
+  - "The API returns 1-minute readings only for requests of up to 24 hours, so the 25-hour day at the end of daylight saving is split into two requests."
+  - "The S3 bucket has versioning on, and old versions expire after 30 days."
+  - "An earlier design, with AWS Glue, Parquet, and Microsoft Fabric, is described in the tempest-weather repo. The current pipeline does not use it."
+code: https://github.com/brucemcminn/tempest-weather

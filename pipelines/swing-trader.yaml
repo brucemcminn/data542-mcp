@@ -1,0 +1,23 @@
+name: swing-trader
+summary: "A weekly job ranks NASDAQ stocks by volatility, and a weekday job scans the top 500 for long setups."
+source: "Daily prices from Yahoo Finance through the yfinance library, and the NASDAQ symbol list from the rreichel3/US-Stock-Symbols repo on GitHub."
+steps:
+  - "Build the universe (weekly): drop warrants, units, rights, preferred shares, and notes by name, then download 90 days of prices for each remaining symbol. Keep stocks at $5 or more, compute the 14-day average true range, and rank by ATR as a share of price."
+  - "Publish the list: save the full ranking, save the top 500 plus eight pinned ETFs and trusts, and point a control file at the newest top 500."
+  - "Scan (weekdays): download a year of prices for each symbol on that list and compute a 14-day RSI and a Supertrend line (10-day, multiplier 3)."
+  - "Keep a stock when Supertrend is in an uptrend, the close is above the line, RSI is between 40 and 60 and rising, the close is not in the bottom 40 percent of the day's range, and average volume over 20 days is at least 1 million shares."
+  - "Append the results to one history file, and record the date so a second run on the same day does nothing."
+s3_layers:
+  - {layer: universe, prefix: swing_trader/universe/raw/, contents: "Two dated CSVs per week. Queryable here as swing_universe_full and swing_universe_top500."}
+  - {layer: scan history, prefix: swing_trader/scans/history/, contents: "One CSV that is both the record and the reporting source. Queryable here as swing_scan_history."}
+  - {layer: control, prefix: swing_trader/control/, contents: "The pointer to the current universe, and the date of the last scan."}
+schedule: "EventBridge Scheduler runs the universe build on Saturdays at 15:00 UTC and the scan on weekdays at 21:30 UTC, after the US market closes."
+power_bi:
+  report: "Swing Trader, linked from https://data542.com"
+  how_it_connects: "The report reads the scan history from CloudFront and refreshes weekdays at 5:00 PM Pacific."
+  transformations:
+    - "Shows each candidate's RSI and its distance from the Supertrend line."
+design_notes:
+  - "The jobs cover hundreds of symbols and can run past Lambda's 15-minute limit, so they run as Fargate tasks that share one container image."
+  - "The output is a list of stocks that pass fixed rules. It is not investment advice."
+code: https://github.com/brucemcminn/swing-trader

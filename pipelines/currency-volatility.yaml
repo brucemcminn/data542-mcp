@@ -1,0 +1,25 @@
+name: currency-volatility
+summary: "A daily job turns the European Central Bank's exchange rate history into volatility tables for a web page and a Power BI report."
+source: "The ECB's euro reference rates (eurofxref-hist.zip), daily since 1999. A one-time back-fill from the Federal Reserve's H.10 release covers six currencies for the years before the ECB published them."
+steps:
+  - "Download: the fx-ingest Lambda fetches the ECB zip and saves a dated copy."
+  - "Prepare: join the redenominated Romanian and Turkish currencies into continuous series and compute daily log returns."
+  - "Compute volatility against the euro: the annualized standard deviation of daily log returns over 5, 21, 63, 126, and 252 trading days."
+  - "Compute relative volatility: subtract the euro's own move each day, taken as the median return across floating currencies, and measure again. A move in the euro alone then does not show up."
+  - "Average the daily readings by week, month, and year, rank each reading against its own currency's history, and build country tables for the maps."
+  - "Check and publish: compare row counts, currencies, and dates with the previous run. If a check fails, the job stops and the published tables stay as they were. Otherwise it writes the tables, then a manifest last."
+s3_layers:
+  - {layer: raw, prefix: fx/raw/, contents: "Dated copies of the ECB file, kept for 7 days. Each one holds the full history."}
+  - {layer: published tables, prefix: fx/, contents: "Gzip-compressed CSVs. Queryable here as the fx_vol, fx_relvol, and fx_map datasets."}
+  - {layer: reference, prefix: "fx/currency_map.csv and fx/backfill/", contents: "The currency list, queryable here as fx_currency_map, and the Federal Reserve back-fill."}
+  - {layer: manifest, prefix: fx/manifest.json, contents: "When the tables were built, the latest rate date, and notes on the method."}
+schedule: "EventBridge Scheduler runs the job every day at 7:17 AM Berlin time. The ECB publishes on its working days, so some runs add no new date."
+power_bi:
+  report: "Currency Volatility - Does It Travel?, at https://data542.com/forex/"
+  how_it_connects: "CloudFront serves the tables to the Power BI report and to the animated map and 3D surface on the page."
+  transformations:
+    - "Colors each country by vol_own, its rank within its own currency's history, from the 21-day map tables."
+design_notes:
+  - "Every run rebuilds all the tables from the full history, because each new day changes every currency's rank. A failed run is fixed by the next one."
+  - "An alarm watches the age of the latest rate, so stale data is noticed."
+code: https://github.com/brucemcminn/currency-volatility

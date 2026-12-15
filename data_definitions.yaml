@@ -1,0 +1,328 @@
+# data542 data definitions
+#
+# DRAFT, for Bruce to review. Types, grain, and schedules were read from the files,
+# the pipeline code, and the AWS schedules on 2026-12-15. Descriptions and units marked
+# "confirm" come from general knowledge of the source, not from anything in the lake.
+#
+# get_data_definitions returns this text as is. The server also builds its views from it:
+#   source.key   the S3 key or pattern in data542-lake
+#   source       (on a column) the column name in the file, when the view renames it
+#   expr         (on a column) the SQL that derives it, when it is not a plain copy
+#
+# When the review is done, change status to "reviewed".
+
+status: draft
+
+shared_columns:
+
+  weather_readings:
+    - {name: wind_lull, type: DOUBLE, unit: m/s, description: "Lowest wind speed in the interval."}
+    - {name: wind_avg, type: DOUBLE, unit: m/s, description: "Average wind speed in the interval."}
+    - {name: wind_gust, type: DOUBLE, unit: m/s, description: "Highest wind speed in the interval."}
+    - {name: wind_dir, type: DOUBLE, unit: degrees, description: "Direction the wind comes from, 0 to 360, where 0 is north."}
+    - {name: wind_interval, type: DOUBLE, unit: seconds, description: "Wind sampling interval reported by the station (confirm)."}
+    - {name: pressure, type: DOUBLE, unit: millibars, description: "Station pressure, not adjusted to sea level (confirm)."}
+    - {name: temperature, type: DOUBLE, unit: degrees C, description: "Air temperature."}
+    - {name: humidity, type: DOUBLE, unit: percent, description: "Relative humidity."}
+    - {name: lux, type: DOUBLE, unit: lux, description: "Light level."}
+    - {name: uv, type: DOUBLE, unit: UV index, description: "Ultraviolet index."}
+    - {name: solar_radiation, type: DOUBLE, unit: W/m2, description: "Solar radiation."}
+    - {name: precip, type: DOUBLE, unit: mm, description: "Rain that fell during the interval. Sum it for totals."}
+    - {name: precip_type, type: INTEGER, unit: code, description: "0 none, 1 rain, 2 hail, 3 rain and hail (confirm)."}
+    - {name: strike_distance, type: DOUBLE, unit: km, description: "Average distance of lightning strikes. 0 when there were none (confirm)."}
+    - {name: strike_count, type: INTEGER, unit: count, description: "Lightning strikes detected in the interval."}
+    - {name: battery, type: DOUBLE, unit: volts, description: "Station battery voltage."}
+    - {name: report_interval, type: DOUBLE, unit: minutes, description: "Reporting interval set on the station (confirm)."}
+    - {name: local_daily_precip, type: DOUBLE, unit: mm, description: "Running rain total for the local day. Take the maximum per day, do not sum it."}
+    - {name: precip_final, type: DOUBLE, unit: mm, description: "Interval rain after WeatherFlow's rain check correction (confirm)."}
+    - {name: local_daily_precip_final, type: DOUBLE, unit: mm, description: "Running local-day rain total after the rain check correction (confirm)."}
+    - {name: precip_analysis_type, type: INTEGER, unit: code, description: "Which rain check was applied. 0 means none (confirm)."}
+
+  weather_time:
+    - {name: timestamp, type: BIGINT, unit: epoch seconds, description: "Start of the interval in seconds since 1970, UTC."}
+    - name: observed_at_utc
+      type: TIMESTAMP
+      unit: UTC
+      description: "The same time as a UTC timestamp. Added by this server."
+      expr: "to_timestamp(CAST(\"timestamp\" AS BIGINT)) AT TIME ZONE 'UTC'"
+    - name: observed_at_local
+      type: TIMESTAMP
+      unit: Pacific time
+      description: "The same time on a Bellingham clock, with daylight saving applied. Added by this server. Use it to group by local day or hour."
+      expr: "to_timestamp(CAST(\"timestamp\" AS BIGINT)) AT TIME ZONE 'America/Los_Angeles'"
+
+  fx_key:
+    - {name: currency, type: VARCHAR, unit: ISO 4217, description: "Currency code. Join to fx_currency_map.currency for names and groupings."}
+    - {name: window_days, type: INTEGER, unit: trading days, source: window, description: "Length of the rolling window: 5, 21, 63, 126, or 252. Always filter to one window. Named window in the file, which is a reserved word in SQL."}
+
+  fx_measures:
+    - {name: vol, type: DOUBLE, unit: fraction per year, description: "Annualized volatility: the standard deviation of daily log returns times the square root of 252. 0.10 means 10 percent."}
+    - {name: vol_log, type: DOUBLE, unit: natural log, description: "Natural log of vol, with vol floored at 0.001."}
+    - {name: vol_norm, type: DOUBLE, unit: 0 to 1, description: "vol_log rescaled from the 5th to the 99th percentile across currencies for that window length. Compares currencies with each other."}
+
+  fx_period_count:
+    - {name: n_days, type: INTEGER, unit: days, description: "Number of daily readings averaged into the row. A low count means a partial period."}
+
+  fx_flags:
+    - {name: spliced, type: INTEGER, unit: 0 or 1, description: "1 when the window touches joined data: the 2005 lei and lira redenominations, or, in the relative tables, Federal Reserve back-fill."}
+    - {name: administered, type: INTEGER, unit: 0 or 1, description: "1 when the window touches Iceland's administratively set rates, 2008-10-06 to 2008-12-09."}
+    - {name: vol_own, type: DOUBLE, unit: 0 to 1, description: "Rank of the reading within its own currency's history at this window and grain. 0 is that currency's calmest reading and 1 its most turbulent."}
+
+  fx_map:
+    - {name: country, type: VARCHAR, unit: null, description: "Country name."}
+    - {name: iso2, type: VARCHAR, unit: ISO 3166-1 alpha-2, description: "Two-letter country code."}
+    - {name: currency, type: VARCHAR, unit: ISO 4217, description: "Currency used for the country that period. Euro area members show EUR from the month they joined."}
+    - {name: vol, type: DOUBLE, unit: fraction per year, description: "Average annualized relative volatility over the period, 21-day window. 0.10 means 10 percent."}
+    - {name: vol_own, type: DOUBLE, unit: 0 to 1, description: "Rank of the reading within the currency's own history. This is what colors the maps."}
+    - {name: spliced, type: INTEGER, unit: 0 or 1, description: "1 when the reading touches joined or back-filled data."}
+
+datasets:
+
+  weather_5min:
+    description: "Weather at a Tempest station near Bellingham in 5-minute steps since May 2023. This is the table Power BI reads."
+    pipeline: tempest-weather
+    grain: "One row per 5-minute interval."
+    refresh_schedule: "Nightly at 12:35 AM Pacific, with data through the previous local day."
+    source: {key: tempest/historic_data/mv/obs_5m_historical.csv}
+    notes:
+      - "Until the nightly run of December 16, 2026, 455 timestamps appeared twice, where one source file ended and the next began, which double-counted about 2.7 mm of rain. From that run on, the aggregation keeps one row per timestamp and removes the old repeats."
+      - "The aggregation writes 0 for missing readings. A handful of rows have 0 for humidity or pressure, which is a gap and not a measurement. Filter with humidity > 0 and pressure > 0."
+      - "There are no rows from October 1 to December 21, 2023, or from April 6 to 10, 2026. April 5 and 11, 2026 are partial days. The API returned empty files for the April gap, which fits a station or hub that was offline."
+      - "A failing wind sensor produced bad wind readings from September 7 to 15, 2025, with gusts to 40.9 m/s, and another burst on September 25, 2026. The Power BI report blanks the 2025 failure, but this table still has all of them."
+      - "precip_final equals precip in every row, so either one gives the same rain total."
+      - "The bucket has versioning on. Earlier versions of this file are kept for 30 days."
+      - "Within each interval: rain and strikes are summed, wind_gust is the maximum, wind direction, codes, and daily totals are the last value, and the rest are averages."
+    columns:
+      - use: weather_time
+      - use: weather_readings
+
+  weather_observations:
+    description: "Cleaned station readings before aggregation, with 1-minute detail since March 2026."
+    pipeline: tempest-weather
+    grain: "One row per reading. Readings are 5 minutes apart until March 16, 2026, and 1 minute apart after that, except on November 1, 2026. Check bucket_step_minutes."
+    refresh_schedule: "Nightly at 12:15 AM Pacific, with data through the previous local day."
+    source: {key: "tempest/historic_data/clean/obs_*.csv"}
+    notes:
+      - "Use weather_5min unless you need 1-minute detail. This one is slower to load because it spans several hundred files."
+      - "A reading at the edge of two files can appear twice in files loaded before December 16, 2026. Later files do not overlap. To be safe, count distinct timestamps."
+      - "The bad wind readings described under weather_5min are here too."
+    columns:
+      - use: weather_time
+      - {name: bucket_step_minutes, type: INTEGER, unit: minutes, description: "Minutes covered by the row: 5 or 1."}
+      - use: weather_readings
+
+  swing_scan_history:
+    description: "Every stock the weekday scanner flagged as a long setup since August 24, 2026."
+    pipeline: swing-trader
+    grain: "One row per symbol per scan run."
+    refresh_schedule: "Weekdays at 21:30 UTC, after the US market closes. No rows are added on days when nothing qualifies."
+    source: {key: swing_trader/scans/history/daily_long_candidates_top500atr.csv}
+    notes:
+      - "These are scan results, not recommendations, and the table does not record what happened to the price afterward."
+      - "A symbol can repeat for the same last_bar_date when the scan ran twice or on a market holiday. 31 of 1,050 rows do."
+    columns:
+      - {name: symbol, type: VARCHAR, unit: null, description: "Ticker symbol."}
+      - {name: close, type: DOUBLE, unit: USD, description: "Closing price on last_bar_date."}
+      - {name: rsi, type: DOUBLE, unit: 0 to 100, description: "14-day relative strength index. The scan keeps 40 to 60 and rising."}
+      - {name: st, type: DOUBLE, unit: USD, description: "Supertrend line (10-day, multiplier 3). Candidates close above it."}
+      - {name: last_bar_date, type: DATE, unit: null, description: "Trading day of the price bar."}
+      - name: scan_time_pst
+        type: TIMESTAMP
+        unit: Pacific time
+        description: "When the scan ran, on a Pacific clock. It follows daylight saving despite the name."
+        expr: "regexp_replace(\"scan_time_pst\", '[+-][0-9]{2}:[0-9]{2}$', '')"
+
+  swing_universe_full:
+    description: "Weekly ranking of NASDAQ stocks over $5 by average true range as a share of price."
+    pipeline: swing-trader
+    grain: "One row per symbol per weekly build."
+    refresh_schedule: "Saturdays at 15:00 UTC."
+    source: {key: "swing_trader/universe/raw/atr_universe_full_*.csv"}
+    notes:
+      - "Filter to one universe_date, or group by it. The server stacks one file per week."
+    columns:
+      - name: universe_date
+        type: DATE
+        unit: UTC
+        description: "Date the list was built, taken from the file name. Added by this server."
+        expr: "strptime(regexp_extract(filename, '_([0-9]{8})[.]csv$', 1), '%Y%m%d')"
+      - {name: symbol, type: VARCHAR, unit: null, description: "Ticker symbol."}
+      - {name: close, type: DOUBLE, unit: USD, description: "Latest closing price when the list was built."}
+      - {name: atr, type: DOUBLE, unit: USD, description: "14-day average true range, with Wilder smoothing."}
+      - {name: atr_pct, type: DOUBLE, unit: fraction, description: "atr divided by close. 0.10 means 10 percent. The ranking uses this."}
+
+  swing_universe_top500:
+    description: "The symbols the daily scanner covers each week: the top 500 by ATR percent, plus eight pinned ETFs and trusts."
+    pipeline: swing-trader
+    grain: "One row per symbol per weekly build."
+    refresh_schedule: "Saturdays at 15:00 UTC."
+    source: {key: "swing_trader/universe/raw/atr_top500_*.csv"}
+    notes:
+      - "The pinned symbols are SPY, QQQ, IWM, GLD, IAU, SGOL, PHYS, and SLV."
+      - "Join to swing_universe_full on symbol and universe_date for prices and ATR. Pinned symbols are not NASDAQ stocks, so most have no match."
+    columns:
+      - name: universe_date
+        type: DATE
+        unit: UTC
+        description: "Date the list was built, taken from the file name. Added by this server."
+        expr: "strptime(regexp_extract(filename, '_([0-9]{8})[.]csv$', 1), '%Y%m%d')"
+      - {name: symbol, type: VARCHAR, unit: null, source: SYMBOL, description: "Ticker symbol."}
+
+  fx_vol_daily:
+    description: "Daily volatility of each currency against the euro since 1999."
+    pipeline: currency-volatility
+    grain: "One row per date, currency, and window_days."
+    refresh_schedule: &fx_schedule "Daily at 7:17 AM Berlin time. New rates appear after ECB working days."
+    source: {key: fx/fx_vol_daily.csv, compression: gzip}
+    notes: &fx_vol_notes
+      - "Filter to one window_days, or the windows will be mixed together."
+      - "A row exists only when every daily return in the window does. Missing rows mean no data, not zero."
+      - "Currencies replaced by the euro stop when their country joined. The rouble stops after 2022-03-01, and the Icelandic krona has no rates from 2008-12-10 to 2018-01-31."
+    columns:
+      - {name: date, type: DATE, unit: null, description: "ECB rate date, the last day of the window."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_flags
+
+  fx_vol_weekly:
+    description: "Weekly average volatility of each currency against the euro."
+    pipeline: currency-volatility
+    grain: "One row per week, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_vol_weekly.csv, compression: gzip}
+    notes: *fx_vol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "Monday of the week."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_vol_monthly:
+    description: "Monthly average volatility of each currency against the euro."
+    pipeline: currency-volatility
+    grain: "One row per month, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_vol_monthly.csv, compression: gzip}
+    notes: *fx_vol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "First day of the month."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_vol_yearly:
+    description: "Yearly average volatility of each currency against the euro."
+    pipeline: currency-volatility
+    grain: "One row per year, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_vol_yearly.csv, compression: gzip}
+    notes: *fx_vol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "January 1 of the year."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_relvol_daily:
+    description: "Daily volatility of each currency against all the others together, so a move in the euro alone does not show up."
+    pipeline: currency-volatility
+    grain: "One row per date, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_relvol_daily.csv, compression: gzip}
+    notes: &fx_relvol_notes
+      - "Filter to one window_days, or the windows will be mixed together."
+      - "The euro's own move each day is taken as the median daily return across floating currencies, and it is subtracted from every currency. EUR appears as its own series."
+      - "BRL, CNY, INR, MXN, MYR, and THB use Federal Reserve rates for the years before the ECB published them. Those rows have spliced = 1."
+      - "A row exists only when every daily return in the window does. Missing rows mean no data, not zero."
+    columns:
+      - {name: date, type: DATE, unit: null, description: "ECB rate date, the last day of the window."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_flags
+
+  fx_relvol_weekly:
+    description: "Weekly average of each currency's volatility against all the others together."
+    pipeline: currency-volatility
+    grain: "One row per week, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_relvol_weekly.csv, compression: gzip}
+    notes: *fx_relvol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "Monday of the week."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_relvol_monthly:
+    description: "Monthly average of each currency's volatility against all the others together."
+    pipeline: currency-volatility
+    grain: "One row per month, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_relvol_monthly.csv, compression: gzip}
+    notes: *fx_relvol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "First day of the month."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_relvol_yearly:
+    description: "Yearly average of each currency's volatility against all the others together."
+    pipeline: currency-volatility
+    grain: "One row per year, currency, and window_days."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_relvol_yearly.csv, compression: gzip}
+    notes: *fx_relvol_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "January 1 of the year."}
+      - use: fx_key
+      - use: fx_measures
+      - use: fx_period_count
+      - use: fx_flags
+
+  fx_map_weekly:
+    description: "Weekly relative volatility by country, as shown on the map."
+    pipeline: currency-volatility
+    grain: "One row per week and country."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_map_weekly.csv, compression: gzip}
+    notes: &fx_map_notes
+      - "Built from the relative tables with the 21-day window."
+      - "Euro area countries share the euro's reading from the month they joined, so count currencies rather than countries when comparing."
+    columns:
+      - {name: date, type: DATE, unit: null, description: "Monday of the week."}
+      - use: fx_map
+
+  fx_map_monthly:
+    description: "Monthly relative volatility by country, as shown on the map."
+    pipeline: currency-volatility
+    grain: "One row per month and country."
+    refresh_schedule: *fx_schedule
+    source: {key: fx/fx_map_monthly.csv, compression: gzip}
+    notes: *fx_map_notes
+    columns:
+      - {name: date, type: DATE, unit: null, description: "First day of the month."}
+      - use: fx_map
+
+  fx_currency_map:
+    description: "Name, region, economic group, and country for each currency."
+    pipeline: currency-volatility
+    grain: "One row per currency."
+    refresh_schedule: "Maintained by hand. Last changed December 1, 2026."
+    source: {key: fx/currency_map.csv}
+    notes:
+      - "It lists some currencies that have no volatility data, such as ARS."
+    columns:
+      - {name: currency, type: VARCHAR, unit: ISO 4217, description: "Currency code, the join key."}
+      - {name: currency_name, type: VARCHAR, unit: null, description: "Full currency name."}
+      - {name: region, type: VARCHAR, unit: null, description: "Geographic region."}
+      - {name: region_order, type: INTEGER, unit: null, description: "Sort order when currencies are arranged by region."}
+      - {name: bloc, type: VARCHAR, unit: null, description: "Economic group, such as emerging markets or commodity currencies."}
+      - {name: bloc_order, type: INTEGER, unit: null, description: "Sort order when currencies are arranged by economic group."}
+      - {name: country, type: VARCHAR, unit: null, description: "Country the currency is drawn on in the maps."}
+      - {name: iso2, type: VARCHAR, unit: ISO 3166-1 alpha-2, description: "Two-letter country code."}
