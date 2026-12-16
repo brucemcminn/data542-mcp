@@ -69,7 +69,7 @@ The data stays in S3 as CSV. When a query names a dataset, the server downloads 
 | `lake.py` | Reading S3, the local copies, and running queries. |
 | `sql_guard.py` | The check that SQL is a single SELECT on the listed datasets. |
 | `lambda_handler.py` | The Lambda entry point. |
-| `data_definitions.yaml` | The data definitions. The server builds its views from this file. **These are drafts until `status` says `reviewed`.** |
+| `data_definitions.yaml` | The data definitions. The server builds its views from this file. Its `status` line says whether the text is a draft or reviewed. |
 | `pipelines/` | The pipeline descriptions, one file each. |
 | `deploy/` | The deploy script and the IAM policies. |
 | `tests/` | Tests that run without AWS. |

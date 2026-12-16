@@ -55,6 +55,16 @@ class QueryError(ValueError):
 
 # --- definitions -----------------------------------------------------------
 
+def _shared_columns(shared: dict[str, list[dict[str, Any]]], entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """A shared column group, with any per-dataset overrides applied to copies."""
+    group = shared[entry["use"]]
+    overrides = entry.get("overrides", {})
+    unknown = set(overrides) - {col["name"] for col in group}
+    if unknown:
+        raise ValueError(f"Overrides for columns not in {entry['use']}: {', '.join(sorted(unknown))}")
+    return [{**col, **overrides.get(col["name"], {})} for col in group]
+
+
 def load_definitions(path: Path = HERE / "data_definitions.yaml") -> dict[str, dict[str, Any]]:
     doc = yaml.safe_load(path.read_text(encoding="utf-8"))
     shared = doc.get("shared_columns", {})
@@ -62,8 +72,11 @@ def load_definitions(path: Path = HERE / "data_definitions.yaml") -> dict[str, d
     for ds in datasets.values():
         columns: list[dict[str, Any]] = []
         for col in ds["columns"]:
-            columns.extend(shared[col["use"]] if "use" in col else [col])
+            columns.extend(_shared_columns(shared, col) if "use" in col else [col])
         ds["columns"] = columns
+        dedupe = ds.get("dedupe")
+        if dedupe and (dedupe["keep"] != "last" or dedupe["key"] not in {c["name"] for c in columns}):
+            raise ValueError(f"Bad dedupe setting: {dedupe}")
         ds["status"] = doc["status"]
     return datasets
 
@@ -134,7 +147,9 @@ def _build_parquet(name: str, objects: list[tuple[str, str]], target: Path) -> N
         con = duckdb.connect(":memory:")
         try:
             con.execute(f"SET memory_limit='{MEMORY_LIMIT}'")
-            con.execute("SET preserve_insertion_order=false")
+            dedupe = ds.get("dedupe")
+            # Removing repeats depends on file order. Nothing else does.
+            con.execute(f"SET preserve_insertion_order={'true' if dedupe else 'false'}")
             # strict_mode is off because the gold weather file mixes line endings.
             # The files also write missing values as the word null.
             reader = (
@@ -143,7 +158,11 @@ def _build_parquet(name: str, objects: list[tuple[str, str]], target: Path) -> N
                 f"compression={_literal(source.get('compression', 'none'))}, filename=true)"
             )
             partial = target.with_suffix(".partial")
-            con.execute(f"COPY (SELECT\n  {_select_list(ds['columns'])}\nFROM {reader}) "
+            select = f"SELECT\n  {_select_list(ds['columns'])}\nFROM {reader}"
+            if dedupe:
+                select = (f"SELECT * EXCLUDE (_row) FROM (SELECT *, row_number() OVER () AS _row FROM ({select})) "
+                          f"QUALIFY row_number() OVER (PARTITION BY \"{dedupe['key']}\" ORDER BY _row DESC) = 1")
+            con.execute(f"COPY ({select}) "
                         f"TO {_literal(str(partial))} (FORMAT parquet)")
             partial.rename(target)
         finally:

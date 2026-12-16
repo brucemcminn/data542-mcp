@@ -1,45 +1,49 @@
 # data542 data definitions
 #
-# DRAFT, for Bruce to review. Types, grain, and schedules were read from the files,
-# the pipeline code, and the AWS schedules on 2026-12-15. Descriptions and units marked
-# "confirm" come from general knowledge of the source, not from anything in the lake.
+# Reviewed on 2026-12-15. Types, grain, and schedules were read from the files,
+# the pipeline code, and the AWS schedules on 2026-12-15. Descriptions were checked
+# against the WeatherFlow Tempest API docs and the data in the lake on 2026-12-15.
 #
 # get_data_definitions returns this text as is. The server also builds its views from it:
 #   source.key   the S3 key or pattern in data542-lake
 #   source       (on a column) the column name in the file, when the view renames it
 #   expr         (on a column) the SQL that derives it, when it is not a plain copy
+#   overrides    (on a "use" entry) replaces fields of named shared columns for that
+#                dataset only. Fields not listed keep the shared value.
+#   dedupe       (on a dataset) the view keeps one row per key. keep: last keeps the
+#                row that comes last in file order (file name order, then row order).
 #
-# When the review is done, change status to "reviewed".
+# Set status back to "draft" while larger changes wait for review.
 
-status: draft
+status: reviewed
 
 shared_columns:
 
   weather_readings:
-    - {name: wind_lull, type: DOUBLE, unit: m/s, description: "Lowest wind speed in the interval."}
-    - {name: wind_avg, type: DOUBLE, unit: m/s, description: "Average wind speed in the interval."}
-    - {name: wind_gust, type: DOUBLE, unit: m/s, description: "Highest wind speed in the interval."}
+    - {name: wind_lull, type: DOUBLE, unit: m/s, description: "Lowest 3-second wind sample in the interval."}
+    - {name: wind_avg, type: DOUBLE, unit: m/s, description: "Average wind speed over the interval."}
+    - {name: wind_gust, type: DOUBLE, unit: m/s, description: "Highest 3-second wind sample in the interval."}
     - {name: wind_dir, type: DOUBLE, unit: degrees, description: "Direction the wind comes from, 0 to 360, where 0 is north."}
-    - {name: wind_interval, type: DOUBLE, unit: seconds, description: "Wind sampling interval reported by the station (confirm)."}
-    - {name: pressure, type: DOUBLE, unit: millibars, description: "Station pressure, not adjusted to sea level (confirm)."}
+    - {name: wind_interval, type: DOUBLE, unit: seconds, description: "Seconds between the station's wind samples. Mostly 3, with values up to 300 in the data."}
+    - {name: pressure, type: DOUBLE, unit: millibars, description: "Station pressure, not adjusted to sea level."}
     - {name: temperature, type: DOUBLE, unit: degrees C, description: "Air temperature."}
     - {name: humidity, type: DOUBLE, unit: percent, description: "Relative humidity."}
     - {name: lux, type: DOUBLE, unit: lux, description: "Light level."}
     - {name: uv, type: DOUBLE, unit: UV index, description: "Ultraviolet index."}
     - {name: solar_radiation, type: DOUBLE, unit: W/m2, description: "Solar radiation."}
     - {name: precip, type: DOUBLE, unit: mm, description: "Rain that fell during the interval. Sum it for totals."}
-    - {name: precip_type, type: INTEGER, unit: code, description: "0 none, 1 rain, 2 hail, 3 rain and hail (confirm)."}
-    - {name: strike_distance, type: DOUBLE, unit: km, description: "Average distance of lightning strikes. 0 when there were none (confirm)."}
+    - {name: precip_type, type: INTEGER, unit: code, description: "0 none, 1 rain, 2 hail, 3 rain and hail. WeatherFlow lists 3 as experimental, and none appear in the data so far."}
+    - {name: strike_distance, type: DOUBLE, unit: km, description: "Average distance of the lightning strikes in the interval. Some rows show a distance with no strikes, so filter on strike_count > 0."}
     - {name: strike_count, type: INTEGER, unit: count, description: "Lightning strikes detected in the interval."}
     - {name: battery, type: DOUBLE, unit: volts, description: "Station battery voltage."}
-    - {name: report_interval, type: DOUBLE, unit: minutes, description: "Reporting interval set on the station (confirm)."}
-    - {name: local_daily_precip, type: DOUBLE, unit: mm, description: "Running rain total for the local day. Take the maximum per day, do not sum it."}
-    - {name: precip_final, type: DOUBLE, unit: mm, description: "Interval rain after WeatherFlow's rain check correction (confirm)."}
-    - {name: local_daily_precip_final, type: DOUBLE, unit: mm, description: "Running local-day rain total after the rain check correction (confirm)."}
-    - {name: precip_analysis_type, type: INTEGER, unit: code, description: "Which rain check was applied. 0 means none (confirm)."}
+    - {name: report_interval, type: DOUBLE, unit: minutes, description: "Minutes covered by WeatherFlow's reading, 1 or 5. It always equals bucket_step_minutes, so it reflects the API's bucket size, not a station setting."}
+    - {name: local_daily_precip, type: DOUBLE, unit: mm, description: "Running rain total for the local day. The 00:00 row can still hold the previous day's total: it did after 93 of 215 wet days before March 17, 2026, and after 2 of 85 since. Leave out the 00:00 row before taking the maximum per day, or sum precip by local day instead. Do not sum this column."}
+    - {name: precip_final, type: DOUBLE, unit: mm, description: "Rain for the interval after WeatherFlow's Rain Check correction. It has equaled precip wherever both are present."}
+    - {name: local_daily_precip_final, type: DOUBLE, unit: mm, description: "Running local-day rain total after the Rain Check correction. The same 00:00 rule applies as for local_daily_precip."}
+    - {name: precip_analysis_type, type: INTEGER, unit: code, description: "0 no Rain Check, 1 Rain Check applied with the owner's display on, 2 Rain Check applied with the display off. The data has 0 and 1."}
 
   weather_time:
-    - {name: timestamp, type: BIGINT, unit: epoch seconds, description: "Start of the interval in seconds since 1970, UTC."}
+    - {name: timestamp, type: BIGINT, unit: epoch seconds, description: "Time of the reading in seconds since 1970, UTC. WeatherFlow stamps each reading at the end of the time it covers."}
     - name: observed_at_utc
       type: TIMESTAMP
       unit: UTC
@@ -58,7 +62,8 @@ shared_columns:
   fx_measures:
     - {name: vol, type: DOUBLE, unit: fraction per year, description: "Annualized volatility: the standard deviation of daily log returns times the square root of 252. 0.10 means 10 percent."}
     - {name: vol_log, type: DOUBLE, unit: natural log, description: "Natural log of vol, with vol floored at 0.001."}
-    - {name: vol_norm, type: DOUBLE, unit: 0 to 1, description: "vol_log rescaled from the 5th to the 99th percentile across currencies for that window length. Compares currencies with each other."}
+    - {name: vol_norm, type: DOUBLE, unit: 0 to 1, description: "vol_log rescaled from the 5th to the 99th percentile of the daily readings across currencies for that window length, then clipped to 0 to 1. The weekly, monthly, and yearly tables reuse the daily scale so colors match. Compares currencies with each other."}
+    - {name: vol_own, type: DOUBLE, unit: 0 to 1, description: "Rank of the reading within its own currency's history at this window and grain. 0 is that currency's calmest reading and 1 its most turbulent."}
 
   fx_period_count:
     - {name: n_days, type: INTEGER, unit: days, description: "Number of daily readings averaged into the row. A low count means a partial period."}
@@ -66,7 +71,6 @@ shared_columns:
   fx_flags:
     - {name: spliced, type: INTEGER, unit: 0 or 1, description: "1 when the window touches joined data: the 2005 lei and lira redenominations, or, in the relative tables, Federal Reserve back-fill."}
     - {name: administered, type: INTEGER, unit: 0 or 1, description: "1 when the window touches Iceland's administratively set rates, 2008-10-06 to 2008-12-09."}
-    - {name: vol_own, type: DOUBLE, unit: 0 to 1, description: "Rank of the reading within its own currency's history at this window and grain. 0 is that currency's calmest reading and 1 its most turbulent."}
 
   fx_map:
     - {name: country, type: VARCHAR, unit: null, description: "Country name."}
@@ -79,33 +83,43 @@ shared_columns:
 datasets:
 
   weather_5min:
-    description: "Weather at a Tempest station near Bellingham in 5-minute steps since May 2023. This is the table Power BI reads."
+    description: "Weather at a Tempest station near Bellingham in 5-minute steps since May 7, 2023. This is the table Power BI reads."
     pipeline: tempest-weather
     grain: "One row per 5-minute interval."
     refresh_schedule: "Nightly at 12:35 AM Pacific, with data through the previous local day."
     source: {key: tempest/historic_data/mv/obs_5m_historical.csv}
+    dedupe: {key: timestamp, keep: last}
     notes:
-      - "Until the nightly run of December 16, 2026, 455 timestamps appeared twice, where one source file ended and the next began, which double-counted about 2.7 mm of rain. From that run on, the aggregation keeps one row per timestamp and removes the old repeats."
-      - "The aggregation writes 0 for missing readings. A handful of rows have 0 for humidity or pressure, which is a gap and not a measurement. Filter with humidity > 0 and pressure > 0."
-      - "There are no rows from October 1 to December 21, 2023, or from April 6 to 10, 2026. April 5 and 11, 2026 are partial days. The API returned empty files for the April gap, which fits a station or hub that was offline."
-      - "A failing wind sensor produced bad wind readings from September 7 to 15, 2025, with gusts to 40.9 m/s, and another burst on September 25, 2026. The Power BI report blanks the 2025 failure, but this table still has all of them."
-      - "precip_final equals precip in every row, so either one gives the same rain total."
-      - "The bucket has versioning on. Earlier versions of this file are kept for 30 days."
-      - "Within each interval: rain and strikes are summed, wind_gust is the maximum, wind direction, codes, and daily totals are the last value, and the rest are averages."
+      - "Each timestamp appears once. Until December 15, 2026, the source file repeated 455 timestamps where one load ended and the next began, which double-counted about 2.7 mm of rain. The pipeline now keeps the later row, and this view does the same as a safeguard."
+      - "Blank readings in the source stay blank here, except in precip_final, where they count as 0 (9 rows, none with rain). Averages use only the readings that have a value, and a field with no readings in the interval is left blank: humidity and temperature in 5 rows and pressure in 3, all in 2023, and wind_lull, wind_avg, and wind_gust in 37 rows. wind_dir is blank in 4 of those 37. The source reports 0 for the other 33, all in 2023, which is not a real direction. Until December 15, 2026, the aggregation wrote blanks as 0. weather_observations has these readings as null."
+      - "There are no rows from October 1 to December 21, 2023, or from April 6 to 10, 2026. The days at each edge of those gaps (September 30 and December 22, 2023, and April 5 and 11, 2026) are partial. The API returned empty files for both gaps, which fits a station or hub that was offline."
+      - "The bucket has versioning on, and earlier versions of this file are kept for 30 days."
+      - "A failed wind sensor produced bad wind readings from September 7 to 15, 2025, with gusts to 40.9 m/s. The Power BI report blanks the September 2025 wind columns, but this table still has them."
+      - "On September 25, 2026, the wind sensor reported nothing from 8:40 to 8:58 AM. From 8:59 to 9:12 AM it showed gusts to 22.9 m/s and averages of 10 to 15 m/s, all from about 43 degrees, on an otherwise calm day. The cause is unknown. It looks more like a disturbance at the station than weather, so consider leaving the rows from 8:40 to 9:10 AM out of wind analysis."
+      - "Within each interval: precip, precip_final, and strike_count are summed. wind_gust is the maximum. wind_dir, precip_type, strike_distance, precip_analysis_type, and the two daily totals are the last value. Everything else, including wind_lull, is an average. Before March 17, 2026 each row holds a single WeatherFlow reading, so this only matters after that date."
     columns:
       - use: weather_time
+        overrides:
+          timestamp: {description: "Start of the 5-minute interval in seconds since 1970, UTC. Reading times are rounded down to 5 minutes, so readings stamped 12:05 through 12:09 land in the 12:05 row."}
       - use: weather_readings
+        overrides:
+          wind_lull: {description: "From March 17, 2026, the average of the five 1-minute lulls, not the lowest. Before that, the value WeatherFlow reported for the 5 minutes."}
+          precip_type: {description: "Code for the last minute of the 5 (from March 17, 2026), so a row can show rain with precip_type 0. 0 none, 1 rain, 2 hail, 3 rain and hail."}
+          strike_distance: {description: "Average strike distance for the last minute of the 5 (from March 17, 2026). Some rows show a distance with no strikes, so filter on strike_count > 0."}
 
   weather_observations:
-    description: "Cleaned station readings before aggregation, with 1-minute detail since March 2026."
+    description: "Cleaned station readings before aggregation, with 1-minute detail since March 17, 2026."
     pipeline: tempest-weather
-    grain: "One row per reading. Readings are 5 minutes apart until March 16, 2026, and 1 minute apart after that, except on November 1, 2026. Check bucket_step_minutes."
+    grain: "One row per reading. Readings are 5 minutes apart through March 16, 2026, and 1 minute apart from March 17, 2026, except on November 1, 2026, the day clocks fell back. Check bucket_step_minutes."
     refresh_schedule: "Nightly at 12:15 AM Pacific, with data through the previous local day."
     source: {key: "tempest/historic_data/clean/obs_*.csv"}
+    dedupe: {key: timestamp, keep: last}
     notes:
       - "Use weather_5min unless you need 1-minute detail. This one is slower to load because it spans several hundred files."
-      - "A reading at the edge of two files can appear twice in files loaded before December 16, 2026. Later files do not overlap. To be safe, count distinct timestamps."
-      - "The bad wind readings described under weather_5min are here too."
+      - "The source files repeat 455 readings where one load ended and the next began. The view keeps the copy from the later file. 24 pairs differ: 22 in the running daily rain total, 15 of those also in the interval rain, and 2 in other fields. Files loaded from December 16, 2026 on should not overlap."
+      - "precip_final is null in 39 readings, on April 23 and September 29, 2026. local_daily_precip is null in 68 readings on six days from May 18 to November 28, 2026, and local_daily_precip_final is null in those 68 plus 29 on April 23."
+      - "WeatherFlow returns 1-minute readings only when a request covers 24 hours or less. The request for November 1, 2026 covered 25 hours, so that day came back in 5-minute steps. The loader now splits a 25-hour day into two requests."
+      - "The gaps and bad wind readings described under weather_5min are here too."
     columns:
       - use: weather_time
       - {name: bucket_step_minutes, type: INTEGER, unit: minutes, description: "Minutes covered by the row: 5 or 1."}
@@ -119,7 +133,10 @@ datasets:
     source: {key: swing_trader/scans/history/daily_long_candidates_top500atr.csv}
     notes:
       - "These are scan results, not recommendations, and the table does not record what happened to the price afterward."
-      - "A symbol can repeat for the same last_bar_date when the scan ran twice or on a market holiday. 31 of 1,050 rows do."
+      - "A symbol qualifies when Supertrend is in an uptrend with the close above it, RSI is 40 to 60 and higher than the day before, the close is in the top 60 percent of the day's range, 20-day average volume is at least 1 million shares, and there are at least 40 daily bars."
+      - "Prices are Yahoo Finance daily bars, not adjusted for splits or dividends."
+      - "A symbol can repeat for the same last_bar_date when the scan ran twice or on a market holiday. As of December 15, 2026, 31 of 1,074 rows do."
+      - "The first scan ran on the night of August 24, 2026, before the weekday schedule started."
     columns:
       - {name: symbol, type: VARCHAR, unit: null, description: "Ticker symbol."}
       - {name: close, type: DOUBLE, unit: USD, description: "Closing price on last_bar_date."}
@@ -140,6 +157,9 @@ datasets:
     source: {key: "swing_trader/universe/raw/atr_universe_full_*.csv"}
     notes:
       - "Filter to one universe_date, or group by it. The server stacks one file per week."
+      - "Warrants, units, rights, preferred shares, depositary shares, and notes are left out, along with symbols that have fewer than 19 daily bars in the last 90 days."
+      - "Prices are Yahoo Finance daily bars, not adjusted for splits or dividends."
+      - "The first list was built on Monday, August 24, 2026. Every list after that is a Saturday."
     columns:
       - name: universe_date
         type: DATE
@@ -159,7 +179,7 @@ datasets:
     source: {key: "swing_trader/universe/raw/atr_top500_*.csv"}
     notes:
       - "The pinned symbols are SPY, QQQ, IWM, GLD, IAU, SGOL, PHYS, and SLV."
-      - "Join to swing_universe_full on symbol and universe_date for prices and ATR. Pinned symbols are not NASDAQ stocks, so most have no match."
+      - "Join to swing_universe_full on symbol and universe_date for prices and ATR. None of the pinned symbols appear in swing_universe_full, so they have no price or ATR there."
     columns:
       - name: universe_date
         type: DATE
@@ -178,6 +198,7 @@ datasets:
       - "Filter to one window_days, or the windows will be mixed together."
       - "A row exists only when every daily return in the window does. Missing rows mean no data, not zero."
       - "Currencies replaced by the euro stop when their country joined. The rouble stops after 2022-03-01, and the Icelandic krona has no rates from 2008-12-10 to 2018-01-31."
+      - "Currencies pegged to the euro sit at or near the vol floor and are left out when the vol_norm scale is set. Each run lists them in fx/manifest.json under scale_excludes_pegged. As of December 14, 2026 they are BGN, CYP, DKK, EEK, LTL, and SIT."
     columns:
       - {name: date, type: DATE, unit: null, description: "ECB rate date, the last day of the window."}
       - use: fx_key
@@ -234,7 +255,7 @@ datasets:
     source: {key: fx/fx_relvol_daily.csv, compression: gzip}
     notes: &fx_relvol_notes
       - "Filter to one window_days, or the windows will be mixed together."
-      - "The euro's own move each day is taken as the median daily return across floating currencies, and it is subtracted from every currency. EUR appears as its own series."
+      - "The euro's own move each day is taken as the median daily return across floating currencies, and it is subtracted from every currency. A day needs at least 8 floating currencies, and currencies pegged to the euro are left out of the median. EUR appears as its own series."
       - "BRL, CNY, INR, MXN, MYR, and THB use Federal Reserve rates for the years before the ECB published them. Those rows have spliced = 1."
       - "A row exists only when every daily return in the window does. Missing rows mean no data, not zero."
     columns:
@@ -325,4 +346,4 @@ datasets:
       - {name: bloc, type: VARCHAR, unit: null, description: "Economic group, such as emerging markets or commodity currencies."}
       - {name: bloc_order, type: INTEGER, unit: null, description: "Sort order when currencies are arranged by economic group."}
       - {name: country, type: VARCHAR, unit: null, description: "Country the currency is drawn on in the maps."}
-      - {name: iso2, type: VARCHAR, unit: ISO 3166-1 alpha-2, description: "Two-letter country code."}
+      - {name: iso2, type: VARCHAR, unit: ISO 3166-1 alpha-2, description: "Two-letter country code. The EUR row uses EU, which is not a country code."}

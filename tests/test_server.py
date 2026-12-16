@@ -117,6 +117,29 @@ def test_weather_quirks():
                               ["2025-07-01T07:05:00", "2025-07-01T00:05:00", 20.0, None]]
 
 
+def test_repeats_keep_the_last_row(monkeypatch):
+    """Within one file the later row wins, and across files the later file does."""
+    monkeypatch.setitem(OBJECTS, "tempest/historic_data/mv/obs_5m_historical.csv",
+                        (WEATHER + ROW.format(ts=1751353500, temp=33, dist=0) + "\n").encode())
+    assert rows("SELECT timestamp, temperature FROM weather_5min ORDER BY 1")["rows"] == [
+        [1751353200, 21.4], [1751353500, 33.0]]
+    for start, end, temp in ((1751353200, 1751353500, 10), (1751353500, 1751353800, 11)):
+        body = HEADER_WEATHER + "\n" + "".join(ROW.format(ts=ts, temp=temp, dist=0) + "\n" for ts in (start, end))
+        monkeypatch.setitem(OBJECTS, f"tempest/historic_data/clean/obs_{start}_{end}.csv", body.encode())
+    assert rows("SELECT timestamp, temperature FROM weather_observations ORDER BY 1")["rows"] == [
+        [1751353200, 10.0], [1751353500, 11.0], [1751353800, 11.0]]
+
+
+def test_overrides_apply_to_one_dataset_only():
+    def described(dataset):
+        answer = json.loads(call("get_data_definitions", dataset=dataset)["content"][0]["text"])
+        return {c["name"]: c for c in answer["columns"]}
+    gold, clean = described("weather_5min"), described("weather_observations")
+    assert gold["timestamp"]["description"].startswith("Start of the 5-minute interval")
+    assert clean["timestamp"]["description"].startswith("Time of the reading")
+    assert gold["wind_lull"]["unit"] == clean["wind_lull"]["unit"] == "m/s"
+
+
 def test_gzip_and_row_cap():
     answer = rows("SELECT date, window_days FROM fx_vol_yearly")
     assert answer["row_count"] == 500 and answer["truncated"] is True
