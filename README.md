@@ -103,7 +103,7 @@ Then, with Docker running:
 
 If AWS refuses the reserved concurrency, the script stops before it creates the public URL. To deploy anyway while an increase is pending, run `ALLOW_NO_RESERVATION=1 ./deploy/deploy.sh`, and run the script again once the increase is approved.
 
-The script builds the image, pushes it to ECR, and creates or updates the function. It also sets a reserved concurrency of 2 and creates two alarms that notify the `data542-alerts` SNS topic:
+The script builds the image, pushes it to ECR, and creates or updates the function. It also sets a reserved concurrency of 5, so the server handles up to five calls at once, and creates two alarms that notify the `data542-alerts` SNS topic:
 
 - `data542-mcp-errors` fires on any Lambda error. A bad query is not an error, but unreadable data is.
 - `data542-mcp-high-usage` fires when the function runs for more than 10 minutes in an hour.

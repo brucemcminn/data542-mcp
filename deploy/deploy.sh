@@ -7,7 +7,7 @@ cd "$(dirname "$0")/.."
 export AWS_PROFILE="${AWS_PROFILE:-claude-agent}" AWS_REGION=us-west-2 AWS_DEFAULT_REGION=us-west-2 AWS_PAGER=""
 NAME=data542-mcp
 ROLE=data542-mcp-lambda
-CONCURRENCY=2
+CONCURRENCY=5
 
 ACCOUNT=$(aws sts get-caller-identity --query Account --output text)
 REGISTRY="$ACCOUNT.dkr.ecr.$AWS_REGION.amazonaws.com"
